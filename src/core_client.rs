@@ -70,6 +70,57 @@ fn plan(op: Op) -> Request {
         },
         Op::GetActiveResume => req(Method::GET, "resumes/active".into()),
         Op::ActivateResume { id } => req(Method::PUT, format!("resumes/{id}/activate")),
+        Op::AddArticleCategories {
+            article_id,
+            category_ids,
+        } => Request {
+            body: Some(json!({ "categoryIds": category_ids })),
+            ..req(Method::POST, format!("articles/{article_id}/categories"))
+        },
+        Op::RemoveArticleCategory {
+            article_id,
+            category_id,
+        } => req(
+            Method::DELETE,
+            format!("articles/{article_id}/categories/{category_id}"),
+        ),
+        Op::AssignSeriesArticle {
+            series_id,
+            article_id,
+            part_number,
+            reassign,
+        } => Request {
+            body: Some(json!({ "partNumber": part_number, "reassign": reassign })),
+            ..req(
+                Method::PUT,
+                format!("series/{series_id}/articles/{article_id}"),
+            )
+        },
+        Op::RemoveSeriesArticle {
+            series_id,
+            article_id,
+        } => req(
+            Method::DELETE,
+            format!("series/{series_id}/articles/{article_id}"),
+        ),
+        Op::ReorderSeriesParts {
+            series_id,
+            article_ids,
+        } => Request {
+            body: Some(json!({ "articleIds": article_ids })),
+            ..req(Method::PUT, format!("series/{series_id}/parts/order"))
+        },
+        Op::GetArticleSeries {
+            article_id,
+            published_only,
+        } => req(
+            Method::GET,
+            if published_only {
+                format!("articles/{article_id}/series")
+            } else {
+                format!("admin/articles/{article_id}/series")
+            },
+        ),
     }
 }
 

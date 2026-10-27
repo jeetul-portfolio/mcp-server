@@ -35,11 +35,12 @@ All tools return `{"data": ...}` or an error result `{"error": <code>, "message"
 | Entity | Tools |
 |---|---|
 | skills | `portfolio_skills_{list,get,create,update,delete}` — `name`, `categoryIds[]`, `level`, `notes`, `sortOrder`, `references[{type: article\|experience\|project, referenceId}]` |
-| categories | `portfolio_categories_{list,get,create,update,delete}` — `name`, `description`, `sortOrder` (`includeSkills` on list) |
-| articles | `portfolio_articles_{list,get,create,update,delete}`, `portfolio_articles_set_published` — `title`, `content`, `authorName` (all required on create), `tags[]`, `excerpt`, `coverImage`, `authorAvatar`, `status`, `publishedAt` |
+| categories | `portfolio_categories_{list,get,create,update,delete}` — `name`, `slug` (generated from the name when omitted; unchanged by renames), `description`, `sortOrder`. Shared by skills and articles. `get` takes `id` or `slug`; list takes `includeSkills` or `hasArticles` (categories with published articles + `articleCount`). Deleting a category unlinks its skills/articles without deleting them |
+| articles | `portfolio_articles_{list,get,create,update,delete}`, `portfolio_articles_set_published` — `title`, `content`, `authorName` (all required on create), `tags[]`, `categoryIds[]` (replaces the set), `excerpt`, `coverImage`, `authorAvatar`, `status`, `publishedAt` (`tag`, `category` slug, `series` slug, `includeDrafts` filters on list). `portfolio_articles_add_categories` `{articleId, categoryIds[]}` / `portfolio_articles_remove_category` `{articleId, categoryId}` add or remove single links; `portfolio_articles_get_series` `{articleId, publishedOnly?}` returns the article's series, its sequential part number and previous/next parts |
 | tags | `portfolio_tags_{list,get,create,update,delete}` — `name`, `group`, `color`, `description`, `isSeoEnabled`, `isInternal` |
 | experiences | `portfolio_experiences_{list,get,create,update,delete,set_published,reorder}` — `role`, `company` (required on create), `slug`, `companyUrl`, `logoUrl`, `location`, `employmentType`, `startDate`/`endDate` (YYYY-MM-DD), `isCurrent`, `summary`, `description`, `responsibilities[]`, `achievements[]`, `technologies[]`, `tags[]`, `skillIds[]`, `links[{label, url}]`, `sortOrder`, `status` (`status` filter on list) |
 | projects | `portfolio_projects_{list,get,create,update,delete,set_published,reorder}` — `title` (required on create), `slug`, `summary`, `description`, `problem`, `solution`, `technicalDecisions`, `outcomes`, `technologies[]`, `tags[]`, `skillIds[]`, `links[{type: repository\|demo\|documentation\|other, label, url}]`, `coverImage`, `images[{url, alt}]`, `isFeatured`, `sortOrder`, `status` (`status`, `featured`, `tag` filters on list) |
+| series | `portfolio_series_{list,get,create,update,delete,set_published,reorder}` — `title` (required on create), `slug`, `description`, `coverImage`, `sortOrder`, `status`. `get` (id or slug, drafts included) returns `parts` ordered by `partNumber` and `relatedArticles`. Membership: `portfolio_series_set_article` `{seriesId, articleId, partNumber?, reassign?}` (no/null `partNumber` = plain association), `portfolio_series_remove_article` `{seriesId, articleId}`, `portfolio_series_reorder_parts` `{seriesId, articleIds[]}` (exactly the current parts, renumbered 1..n) |
 | resumes | `portfolio_resumes_{list,get_active,activate,delete}` (PDF upload is deliberately not exposed) |
 
 **Content detail.** A project's `description` is its complete case study: one full GitHub-flavoured markdown document
@@ -53,6 +54,10 @@ Lists accept `page` (≥1), `pageSize` (1–500) and `search`. Experience/projec
 against `^[a-z0-9]+(?:-[a-z0-9]+)*$`, max 160). `reorder` takes a non-empty list of unique ids and sets each one's
 `sortOrder` to its position. Array fields in updates replace the whole list; because unset/null fields are
 dropped, an update cannot clear a nullable field. Full JSON schemas: `tools/list`.
+**Series rules** (enforced by core and its database, so MCP calls follow the same rules as the admin UI): an article may belong
+to several series but be a numbered part of at most one; part numbers are positive and unique within a series; moving a
+numbered part to another series needs `reassign: true` and is transactional (the old membership stays as a plain association);
+violations return `conflict`. Publishing a series never changes its articles' status, and vice versa.
 Not exposed: users, roles, profile, git sync, raw SQL/HTTP/filesystem access.
 
 ## Authentication & authorization

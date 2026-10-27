@@ -12,6 +12,7 @@ pub enum Entity {
     Resume,
     Experience,
     Project,
+    Series,
 }
 
 impl Entity {
@@ -24,6 +25,7 @@ impl Entity {
             Entity::Resume => "resumes",
             Entity::Experience => "experiences",
             Entity::Project => "projects",
+            Entity::Series => "series",
         }
     }
 
@@ -33,6 +35,7 @@ impl Entity {
         match self {
             Entity::Experience => "admin/experiences",
             Entity::Project => "admin/projects",
+            Entity::Series => "admin/series",
             other => other.path(),
         }
     }
@@ -87,6 +90,39 @@ pub enum Op {
     GetActiveResume,
     ActivateResume {
         id: u64,
+    },
+    /// Links categories to an article (existing links are kept, never duplicated).
+    AddArticleCategories {
+        article_id: u64,
+        category_ids: Vec<u64>,
+    },
+    RemoveArticleCategory {
+        article_id: u64,
+        category_id: u64,
+    },
+    /// Adds/updates an article's membership in a series. `part_number: None` = plain
+    /// association; `Some(n)` = sequential part n. `reassign` moves an existing sequential
+    /// membership from another series (core keeps it there as a plain association).
+    AssignSeriesArticle {
+        series_id: u64,
+        article_id: u64,
+        part_number: Option<u32>,
+        reassign: bool,
+    },
+    RemoveSeriesArticle {
+        series_id: u64,
+        article_id: u64,
+    },
+    /// Renumbers the series' sequential parts 1..n in this order (must list exactly the current parts).
+    ReorderSeriesParts {
+        series_id: u64,
+        article_ids: Vec<u64>,
+    },
+    /// An article's series memberships, sequential position and previous/next parts.
+    /// `published_only` uses the public view (drafts hidden, draft neighbours skipped).
+    GetArticleSeries {
+        article_id: u64,
+        published_only: bool,
     },
 }
 
@@ -151,6 +187,18 @@ pub fn validate_ids(ids: Vec<u64>) -> Result<Vec<u64>, String> {
     Ok(ids)
 }
 
+/// Part numbers mirror core's Joi limits (positive integers, max 100000).
+pub const MAX_PART_NUMBER: u32 = 100_000;
+
+pub fn validate_part_number(part: Option<u32>) -> Result<Option<u32>, String> {
+    match part {
+        Some(n) if n == 0 || n > MAX_PART_NUMBER => Err(format!(
+            "partNumber must be between 1 and {MAX_PART_NUMBER} (or null for a plain association)"
+        )),
+        other => Ok(other),
+    }
+}
+
 /// Page bounds mirror core's Joi limits so obviously bad input is rejected locally.
 pub const MAX_PAGE_SIZE: u32 = 500;
 
@@ -177,6 +225,14 @@ pub fn validate_page(page: Option<u32>, page_size: Option<u32>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn part_numbers_are_positive_or_absent() {
+        assert_eq!(validate_part_number(None), Ok(None));
+        assert_eq!(validate_part_number(Some(1)), Ok(Some(1)));
+        assert!(validate_part_number(Some(0)).is_err());
+        assert!(validate_part_number(Some(MAX_PART_NUMBER + 1)).is_err());
+    }
 
     #[test]
     fn rejects_zero_id_and_bad_pages() {

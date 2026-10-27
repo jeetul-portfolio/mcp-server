@@ -177,3 +177,101 @@ async fn experiences_and_projects_are_planned_against_admin_reads_and_write_rout
         assert_eq!(c.execute(op).await.unwrap(), expected, "{label}");
     }
 }
+
+#[tokio::test]
+async fn series_and_article_taxonomy_ops_are_planned_against_core_routes() {
+    let c = client().await;
+    let cases = [
+        (
+            Op::List {
+                entity: Entity::Series,
+                query: vec![],
+            },
+            json!({"method": "GET", "path": "/apis/core/admin/series", "query": null, "body": null}),
+        ),
+        (
+            Op::GetBySlug {
+                entity: Entity::Series,
+                slug: Slug::parse("internals").unwrap(),
+            },
+            json!({"method": "GET", "path": "/apis/core/admin/series/internals", "query": null, "body": null}),
+        ),
+        (
+            Op::Create {
+                entity: Entity::Series,
+                body: json!({"title": "x"}),
+            },
+            json!({"method": "POST", "path": "/apis/core/series", "query": null, "body": {"title": "x"}}),
+        ),
+        (
+            Op::AssignSeriesArticle {
+                series_id: 1,
+                article_id: 2,
+                part_number: Some(3),
+                reassign: true,
+            },
+            json!({"method": "PUT", "path": "/apis/core/series/1/articles/2", "query": null, "body": {"partNumber": 3, "reassign": true}}),
+        ),
+        (
+            Op::AssignSeriesArticle {
+                series_id: 1,
+                article_id: 2,
+                part_number: None,
+                reassign: false,
+            },
+            json!({"method": "PUT", "path": "/apis/core/series/1/articles/2", "query": null, "body": {"partNumber": null, "reassign": false}}),
+        ),
+        (
+            Op::RemoveSeriesArticle {
+                series_id: 1,
+                article_id: 2,
+            },
+            json!({"method": "DELETE", "path": "/apis/core/series/1/articles/2", "query": null, "body": null}),
+        ),
+        (
+            Op::ReorderSeriesParts {
+                series_id: 1,
+                article_ids: vec![3, 2],
+            },
+            json!({"method": "PUT", "path": "/apis/core/series/1/parts/order", "query": null, "body": {"articleIds": [3, 2]}}),
+        ),
+        (
+            Op::GetArticleSeries {
+                article_id: 2,
+                published_only: false,
+            },
+            json!({"method": "GET", "path": "/apis/core/admin/articles/2/series", "query": null, "body": null}),
+        ),
+        (
+            Op::GetArticleSeries {
+                article_id: 2,
+                published_only: true,
+            },
+            json!({"method": "GET", "path": "/apis/core/articles/2/series", "query": null, "body": null}),
+        ),
+        (
+            Op::AddArticleCategories {
+                article_id: 2,
+                category_ids: vec![5],
+            },
+            json!({"method": "POST", "path": "/apis/core/articles/2/categories", "query": null, "body": {"categoryIds": [5]}}),
+        ),
+        (
+            Op::RemoveArticleCategory {
+                article_id: 2,
+                category_id: 5,
+            },
+            json!({"method": "DELETE", "path": "/apis/core/articles/2/categories/5", "query": null, "body": null}),
+        ),
+        (
+            Op::GetBySlug {
+                entity: Entity::Category,
+                slug: Slug::parse("distributed-systems").unwrap(),
+            },
+            json!({"method": "GET", "path": "/apis/core/categories/distributed-systems", "query": null, "body": null}),
+        ),
+    ];
+    for (op, expected) in cases {
+        assert_eq!(c.execute(op.clone()).await.unwrap(), expected, "{op:?}");
+    }
+}

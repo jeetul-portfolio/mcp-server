@@ -2,7 +2,7 @@
 //! the result; all business rules live in portfolio core.
 
 use crate::application::{AppError, PortfolioApi};
-use crate::domain::{id_or_slug, validate_id, validate_ids, validate_page, Entity, Op};
+use crate::domain::{id_or_slug, validate_id, validate_ids, validate_page, Entity, Op, Slug};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ServerCapabilities, ServerConfig};
@@ -11,6 +11,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+mod series;
 
 // ---- input schemas -------------------------------------------------------------
 
@@ -37,8 +39,10 @@ pub struct CategoryListInput {
     pub page: Option<u32>,
     pub page_size: Option<u32>,
     pub search: Option<String>,
-    /// Include each category's skills.
+    /// Include each category's skills (only categories that have skills).
     pub include_skills: Option<bool>,
+    /// Only categories with published articles, each with `articleCount`.
+    pub has_articles: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -49,6 +53,10 @@ pub struct ArticleListInput {
     pub search: Option<String>,
     /// Filter by a single tag name.
     pub tag: Option<String>,
+    /// Only articles in this category (category slug).
+    pub category: Option<String>,
+    /// Only articles in this series (series slug; drafts' series only with includeDrafts=true).
+    pub series: Option<String>,
     /// Include draft articles (default false).
     pub include_drafts: Option<bool>,
 }
@@ -97,8 +105,10 @@ pub struct SkillPatch {
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct NewCategory {
-    /// Category name (1-100 chars).
+    /// Category name (1-100 chars, unique).
     pub name: String,
+    /// Unique URL slug (lowercase-hyphenated, max 120). Generated from the name when omitted.
+    pub slug: Option<String>,
     pub description: Option<String>,
     pub sort_order: Option<u32>,
 }
@@ -107,6 +117,8 @@ pub struct NewCategory {
 #[serde(rename_all = "camelCase")]
 pub struct CategoryPatch {
     pub name: Option<String>,
+    /// New unique slug. Renaming does not change the slug; only this field does.
+    pub slug: Option<String>,
     pub description: Option<String>,
     pub sort_order: Option<u32>,
 }
@@ -122,6 +134,8 @@ pub struct NewArticle {
     pub author_name: String,
     /// Up to 50 tag names (1-80 chars each); names differing only in case/spacing are merged.
     pub tags: Option<Vec<String>>,
+    /// Category ids (unique, up to 50); all must exist.
+    pub category_ids: Option<Vec<u64>>,
     pub excerpt: Option<String>,
     /// Absolute URL.
     pub cover_image: Option<String>,
@@ -140,6 +154,8 @@ pub struct ArticlePatch {
     pub content: Option<String>,
     /// Replaces the whole tag list (up to 50 names, 1-80 chars each).
     pub tags: Option<Vec<String>>,
+    /// Replaces the whole category set (ids, up to 50). Use [] to clear.
+    pub category_ids: Option<Vec<u64>>,
     pub excerpt: Option<String>,
     pub cover_image: Option<String>,
     /// Author display name (1-120 chars); cannot be cleared.
@@ -157,7 +173,7 @@ pub enum PublishStatus {
 }
 
 impl PublishStatus {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             PublishStatus::Draft => "draft",
             PublishStatus::Published => "published",
@@ -418,6 +434,36 @@ update_input!(UpdateArticleInput, ArticlePatch);
 update_input!(UpdateTagInput, TagPatch);
 update_input!(UpdateExperienceInput, ExperiencePatch);
 update_input!(UpdateProjectInput, ProjectPatch);
+update_input!(UpdateSeriesInput, SeriesPatch);
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NewSeries {
+    /// Title (1-255 chars).
+    pub title: String,
+    /// Unique URL slug (lowercase-hyphenated, max 160). Generated from the title when omitted.
+    pub slug: Option<String>,
+    /// Plain-text/markdown description (max 5000 chars).
+    pub description: Option<String>,
+    /// Absolute URL.
+    pub cover_image: Option<String>,
+    pub sort_order: Option<u32>,
+    /// `draft` (default) or `published`. Does not affect the series' articles.
+    pub status: Option<PublishStatus>,
+    pub published_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SeriesPatch {
+    pub title: Option<String>,
+    pub slug: Option<String>,
+    pub description: Option<String>,
+    pub cover_image: Option<String>,
+    pub sort_order: Option<u32>,
+    pub status: Option<PublishStatus>,
+    pub published_at: Option<String>,
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PublishInput {
@@ -467,7 +513,7 @@ impl PortfolioServer {
     pub fn new(api: Arc<dyn PortfolioApi>) -> Self {
         Self {
             api,
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::series_tool_router(),
         }
     }
 
@@ -583,18 +629,21 @@ impl PortfolioServer {
     // ---- categories
     #[tool(
         name = "portfolio_categories_list",
-        description = "List skill categories (paginated, optional search).",
+        description = "List categories (paginated, optional search). Categories group skills and classify articles; \
+            use hasArticles=true for article categories with published-article counts.",
         annotations(read_only_hint = true)
     )]
     async fn categories_list(
         &self,
         Parameters(i): Parameters<CategoryListInput>,
     ) -> CallToolResult {
-        let extra = i
-            .include_skills
-            .map(|b| ("includeSkills", b.to_string()))
-            .into_iter()
-            .collect();
+        let extra = [
+            i.include_skills.map(|b| ("includeSkills", b.to_string())),
+            i.has_articles.map(|b| ("hasArticles", b.to_string())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         self.run(
             list_query(i.page, i.page_size, i.search, extra).map(|query| Op::List {
                 entity: Entity::Category,
@@ -605,15 +654,15 @@ impl PortfolioServer {
     }
     #[tool(
         name = "portfolio_categories_get",
-        description = "Get one category by id.",
+        description = "Get one category by id or slug.",
         annotations(read_only_hint = true)
     )]
-    async fn categories_get(&self, Parameters(i): Parameters<IdInput>) -> CallToolResult {
-        self.run(Self::get(Entity::Category, i.id)).await
+    async fn categories_get(&self, Parameters(i): Parameters<IdOrSlugInput>) -> CallToolResult {
+        self.run(Self::get_by(Entity::Category, i)).await
     }
     #[tool(
         name = "portfolio_categories_create",
-        description = "Create a skill category."
+        description = "Create a category (shared by skills and articles). The slug is generated from the name unless given."
     )]
     async fn categories_create(&self, Parameters(i): Parameters<NewCategory>) -> CallToolResult {
         self.run(Self::create(Entity::Category, &i)).await
@@ -632,7 +681,7 @@ impl PortfolioServer {
     }
     #[tool(
         name = "portfolio_categories_delete",
-        description = "Permanently delete a category by id.",
+        description = "Permanently delete a category by id. Its skill and article links are removed; the skills and articles are kept.",
         annotations(destructive_hint = true)
     )]
     async fn categories_delete(&self, Parameters(i): Parameters<IdInput>) -> CallToolResult {
@@ -642,7 +691,8 @@ impl PortfolioServer {
     // ---- articles
     #[tool(
         name = "portfolio_articles_list",
-        description = "List articles (paginated; drafts excluded unless includeDrafts=true).",
+        description = "List articles (paginated; drafts excluded unless includeDrafts=true). Filter by tag, \
+            category slug or series slug. For a series in reading order use portfolio_series_get.",
         annotations(read_only_hint = true)
     )]
     async fn articles_list(&self, Parameters(i): Parameters<ArticleListInput>) -> CallToolResult {
@@ -653,12 +703,21 @@ impl PortfolioServer {
         if let Some(d) = i.include_drafts {
             extra.push(("includeDrafts", d.to_string()));
         }
-        self.run(
-            list_query(i.page, i.page_size, i.search, extra).map(|query| Op::List {
-                entity: Entity::Article,
-                query,
-            }),
-        )
+        let slugs = [("category", i.category), ("series", i.series)]
+            .into_iter()
+            .filter_map(|(key, value)| {
+                value.map(|v| Slug::parse(&v).map(|s| (key, s.as_str().to_owned())))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(AppError::Invalid);
+        let op = slugs.and_then(|slugs| {
+            extra.extend(slugs);
+            list_query(i.page, i.page_size, i.search, extra)
+        });
+        self.run(op.map(|query| Op::List {
+            entity: Entity::Article,
+            query,
+        }))
         .await
     }
     #[tool(
@@ -972,8 +1031,10 @@ impl ServerHandler for PortfolioServer {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions(
-                "Admin tools for managing portfolio content (skills, categories, articles, tags, experiences, \
-                 projects, resumes). Everything written here is published to a public portfolio: create and \
+                "Admin tools for managing portfolio content (skills, categories, articles, series, tags, \
+                 experiences, projects, resumes). Article series: an article may belong to several series but \
+                 be a numbered part (partNumber) of at most one; other memberships are plain associations. \
+                 Publishing a series never publishes its articles, and vice versa. Everything written here is published to a public portfolio: create and \
                  update experiences and projects with full, specific detail (a project's `description` is its \
                  complete markdown case study), use only facts the user supplied, and ask when information \
                  is missing rather than inventing it.",
