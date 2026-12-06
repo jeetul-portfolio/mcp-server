@@ -405,3 +405,20 @@ async fn content_tools_ask_for_fully_detailed_markdown() {
         "{case_study}"
     );
 }
+
+#[tokio::test]
+async fn sessionless_client_can_list_tools_after_initialize() {
+    let h = harness().await;
+    let t = token(&h.keys, KID, json!({}));
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2024-11-05","capabilities":{},
+        "clientInfo":{"name":"test","version":"1.0.0"}}});
+    let (s, ..) = h.rpc(Some(&t), init).await;
+    assert!(s.is_success());
+    *h.session.lock().unwrap() = None;
+
+    let (s, _, body) = h.rpc(Some(&t), list()).await;
+
+    assert!(s.is_success(), "{s} {body}");
+    assert!(parse(&body)["result"]["tools"].as_array().is_some());
+}

@@ -21,6 +21,12 @@ pub fn build_router(
     verifier: Arc<TokenVerifier>,
     http_cfg: StreamableHttpServerConfig,
 ) -> Router {
+    // Stateless: every tool here is plain request/response, and clients that don't echo
+    // `Mcp-Session-Id` (e.g. ai-studio on 2024-11-05) otherwise get 422 after initialize.
+    // Sessions are gone from MCP 2026-07-28 anyway (SEP-2567).
+    let mut http_cfg = http_cfg;
+    http_cfg.legacy_session_mode = false;
+    http_cfg.json_response = true;
     let service = StreamableHttpService::new(
         move || Ok(PortfolioServer::new(api.clone())),
         Arc::new(LocalSessionManager::default()),
