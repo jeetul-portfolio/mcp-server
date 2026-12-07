@@ -4,7 +4,7 @@
 
 FROM --platform=$BUILDPLATFORM tonistiigi/xx:1.6.1 AS xx
 
-FROM --platform=$BUILDPLATFORM rust:1.97-alpine AS builder
+FROM --platform=$BUILDPLATFORM rust:1.100-alpine AS builder
 COPY --from=xx / /
 RUN apk add --no-cache clang lld
 ARG TARGETPLATFORM
